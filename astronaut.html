@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>AstroSOS - Astronaut</title>
+  <link rel="manifest" href="manifest.json" />
+  <meta name="theme-color" content="#000000" />
+  <style>
+    /* Basic reset and layout */
+    body {
+      margin: 0;
+      background: radial-gradient(ellipse at bottom, #000010 0%, #000000 100%);
+      color: white;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      height: 100vh;
+      overflow: hidden;
+      user-select: none;
+      touch-action: manipulation;
+    }
+
+    /* Starfield canvas */
+    #starfield {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 100vw;
+      height: 100vh;
+      z-index: -1;
+      background: radial-gradient(circle at center, #1a1a2e, #000000 70%);
+    }
+
+    /* Floating planet (simple circle with glow) */
+    #planet {
+      position: fixed;
+      bottom: 30px;
+      right: 30px;
+      width: 80px;
+      height: 80px;
+      border-radius: 50%;
+      background: radial-gradient(circle, #ff4500, #8b0000);
+      box-shadow: 0 0 15px 5px #ff4500aa;
+      animation: floatPlanet 6s ease-in-out infinite alternate;
+      z-index: 1;
+    }
+
+    @keyframes floatPlanet {
+      0% {
+        transform: translateY(0);
+      }
+      100% {
+        transform: translateY(-15px);
+      }
+    }
+
+    h1 {
+      margin: 0 0 15px 0;
+      font-weight: 700;
+      font-size: 3rem;
+      text-shadow: 0 0 10px #ff0000aa;
+    }
+
+    #sosBtn {
+      width: 180px;
+      height: 180px;
+      border-radius: 50%;
+      background: linear-gradient(145deg, #ff0000, #aa0000);
+      border: none;
+      color: white;
+      font-size: 2.5rem;
+      font-weight: 700;
+      cursor: pointer;
+      box-shadow:
+        0 0 20px 5px #ff0000cc,
+        inset 0 0 10px 3px #ff4444;
+      user-select: none;
+      touch-action: manipulation;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transition: box-shadow 0.3s ease;
+    }
+
+    #sosBtn:active {
+      box-shadow:
+        0 0 30px 10px #ff5555,
+        inset 0 0 15px 5px #ff6666;
+      transform: scale(0.95);
+    }
+
+    #status {
+      margin-top: 15px;
+      font-size: 1.1rem;
+      height: 24px;
+      text-align: center;
+      text-shadow: 0 0 5px #ff0000aa;
+    }
+
+    /* Telemetry inputs */
+    #telemetry {
+      margin-top: 25px;
+      display: flex;
+      gap: 15px;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    #telemetry label {
+      display: flex;
+      flex-direction: column;
+      font-size: 0.9rem;
+      color: #ffaaaa;
+      width: 120px;
+    }
+    #telemetry input, #telemetry select {
+      margin-top: 5px;
+      padding: 6px 8px;
+      border-radius: 6px;
+      border: none;
+      font-size: 1rem;
+      outline: none;
+    }
+
+  </style>
+</head>
+<body>
+
+  <!-- Starfield canvas -->
+  <canvas id="starfield"></canvas>
+
+  <!-- Floating planet -->
+  <div id="planet" aria-hidden="true"></div>
+
+  <h1>AstroSOS</h1>
+
+  <!-- Press-and-Hold SOS Button -->
+  <button id="sosBtn" aria-pressed="false" aria-label="Hold to talk and send SOS">HOLD TO TALK</button>
+  <div id="status">Status: Ready</div>
+
+  <!-- Telemetry quick form -->
+  <form id="telemetry" aria-label="Telemetry data form">
+    <label>
+      Battery (%)
+      <input type="number" id="battery" min="0" max="100" value="100" />
+    </label>
+    <label>
+      O₂ Level (%)
+      <input type="number" id="oxygen" min="0" max="100" value="100" />
+    </label>
+    <label>
+      Problem Type
+      <select id="problemType">
+        <option value="none">None</option>
+        <option value="system">System</option>
+        <option value="medical">Medical</option>
+        <option value="mechanical">Mechanical</option>
+        <option value="other">Other</option>
+      </select>
+    </label>
+  </form>
+
+  <!-- Alarm audio placeholder -->
+  <!-- UPLOAD YOUR AUDIO FILE emergency-alarm-69780.mp3 to /public folder -->
+  <audio id="alarmAudio" src="./" preload="auto" aria-hidden="true"></audio>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    // -----------------------
+    // AstroSOS Astronaut Client
+    // -----------------------
+
+    const socket = io();
+
+    // Register astronaut ID on connect for ACKs
+    const ASTRO_ID = 'ASTRO-001';
+    socket.on('connect', () => {
+      socket.emit('register', ASTRO_ID);
+    });
+
+    // Elements
+    const sosBtn = document.getElementById('sosBtn');
+    const statusDiv = document.getElementById('status');
+    const alarmAudio = document.getElementById('alarmAudio');
+    const batteryInput = document.getElementById('battery');
+    const oxygenInput = document.getElementById('oxygen');
+    const problemTypeSelect = document.getElementById('problemType');
+
+    // Media recorder variables
+    let mediaRecorder = null;
+    let audioChunks = [];
+
+    // IndexedDB setup for offline queue
+    let db;
+    const DB_NAME = 'astrosos-db';
+    const STORE_NAME = 'queuedSOS';
+
+    function openDB() {
+      return new Promise((resolve, reject) => {
+        const request = indexedDB.open(DB_NAME, 1);
+        request.onerror = () => reject('IndexedDB error');
+        request.onsuccess = () => resolve(request.result);
+        request.onupgradeneeded = e => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_NAME)) {
+            db.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
+          }
+        };
+      });
+    }
+
+    async function addToQueue(data) {
+      const db = await openDB();
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).add(data);
+      return tx.complete;
+    }
+
+    async function clearQueue() {
+      const db = await openDB();
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).clear();
+      return tx.complete;
+    }
+
+    async function getAllQueued() {
+      const db = await openDB();
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      return new Promise((resolve) => {
+        const items = [];
+        const cursorRequest = tx.objectStore(STORE_NAME).openCursor();
+        cursorRequest.onsuccess = e => {
+          const cursor = e.target.result;
+          if (cursor) {
+            items.push(cursor.value);
+            cursor.continue();
+          } else {
+            resolve(items);
+          }
+        };
+      });
+    }
+
+    // Play alarm sound
+    function playAlarm() {
+      alarmAudio.currentTime = 0;
+      alarmAudio.play().catch(e => console.warn('Alarm play failed:', e));
+    }
+
+    // Update status text
+    function setStatus(text) {
+      statusDiv.textContent = text;
+    }
+
+    // Send SOS payload via socket or fallback REST
+    async function sendSOS(payload) {
+      if (socket.connected) {
+        socket.emit('sos', payload);
+      } else {
+        // Offline fallback: add to IndexedDB queue
+        await addToQueue(payload);
+        setStatus('Offline: SOS queued');
+      }
+    }
+
+    // Start recording audio
+    async function startRecording() {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        audioChunks = [];
+
+        mediaRecorder.ondataavailable = e => audioChunks.push(e.data);
+
+        mediaRecorder.start();
+
+        setStatus('Recording...');
+
+      } catch (err) {
+        alert('Microphone access is required to send SOS!');
+        setStatus('Microphone permission denied');
+      }
+    }
+
+    // Stop recording and send audio data
+    function stopRecording() {
+      return new Promise((resolve) => {
+        if (!mediaRecorder) return resolve();
+
+        mediaRecorder.onstop = async () => {
+          const blob = new Blob(audioChunks, { type: 'audio/webm' });
+          const reader = new FileReader();
+          reader.onload = async () => {
+            const audioBase64 = reader.result;
+
+            // Prepare payload with telemetry data
+            const payload = {
+              astronautId: ASTRO_ID,
+              timestamp: new Date().toISOString(),
+              severity: 'critical',
+              battery: batteryInput.value,
+              oxygen: oxygenInput.value,
+              problemType: problemTypeSelect.value,
+              audioBase64
+            };
+
+            // Send or queue
+            await sendSOS(payload);
+            setStatus('SOS sent!');
+            resolve();
+          };
+          reader.readAsDataURL(blob);
+        };
+
+        mediaRecorder.stop();
+        mediaRecorder = null;
+      });
+    }
+
+    // Button press-and-hold logic
+    let holdTimer = null;
+    let isRecording = false;
+
+    function onHoldStart() {
+      if (isRecording) return;
+      isRecording = true;
+      sosBtn.setAttribute('aria-pressed', 'true');
+      playAlarm();
+      startRecording();
+    }
+
+    async function onHoldEnd() {
+      if (!isRecording) return;
+      isRecording = false;
+      sosBtn.setAttribute('aria-pressed', 'false');
+      await stopRecording();
+      setTimeout(() => setStatus('Status: Ready'), 1500);
+    }
+
+    // Touch & Mouse events
+    sosBtn.addEventListener('mousedown', onHoldStart);
+    sosBtn.addEventListener('touchstart', e => {
+      e.preventDefault();
+      onHoldStart();
+    }, { passive: false });
+
+    sosBtn.addEventListener('mouseup', onHoldEnd);
+    sosBtn.addEventListener('mouseleave', () => {
+      if (isRecording) onHoldEnd();
+    });
+    sosBtn.addEventListener('touchend', onHoldEnd);
+    sosBtn.addEventListener('touchcancel', onHoldEnd);
+
+    // Receive ACK from ground control
+    socket.on('ack', (data) => {
+      if (data.astronautId === ASTRO_ID) {
+        setStatus('Ground acknowledged ✅');
+      }
+    });
+
+    // Background sync: attempt to send queued messages when online
+    async function sendQueuedSOS() {
+      if (!socket.connected) return;
+      const queuedItems = await getAllQueued();
+      for (const item of queuedItems) {
+        socket.emit('sos', item);
+      }
+      await clearQueue();
+    }
+
+    window.addEventListener('online', () => {
+      setStatus('Online. Syncing queued messages...');
+      sendQueuedSOS();
+    });
+
+    // Initial sync attempt if online
+    if (navigator.onLine) sendQueuedSOS();
+
+    // Service worker registration
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/service-worker.js')
+        .then(() => console.log('Service Worker registered'))
+        .catch(err => console.warn('Service Worker registration failed:', err));
+    }
+
+    // Starfield animation
+    (() => {
+      const canvas = document.getElementById('starfield');
+      const ctx = canvas.getContext('2d');
+      let width, height;
+      const stars = [];
+      const numStars = 150;
+
+      function init() {
+        width = window.innerWidth;
+        height = window.innerHeight;
+        canvas.width = width;
+        canvas.height = height;
+        stars.length = 0;
+        for (let i = 0; i < numStars; i++) {
+          stars.push({
+            x: Math.random() * width,
+            y: Math.random() * height,
+            radius: Math.random() * 1.2,
+            alpha: Math.random(),
+            speed: 0.02 + Math.random() * 0.05,
+            direction: Math.random() > 0.5 ? 1 : -1
+          });
+        }
+      }
+
+      function draw() {
+        ctx.clearRect(0, 0, width, height);
+        const gradient = ctx.createRadialGradient(width/2, height/2, 0, width/2, height/2, height);
+        gradient.addColorStop(0, '#001011');
+        gradient.addColorStop(1, '#000000');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, width, height);
+
+        stars.forEach(star => {
+          star.alpha += 0.01 * star.direction;
+          if (star.alpha <= 0) star.direction = 1;
+          else if (star.alpha >= 1) star.direction = -1;
+          ctx.beginPath();
+          ctx.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
+          ctx.fillStyle = `rgba(255, 255, 255, ${star.alpha})`;
+          ctx.shadowColor = 'white';
+          ctx.shadowBlur = 8;
+          ctx.fill();
+        });
+        requestAnimationFrame(draw);
+      }
+
+      window.addEventListener('resize', init);
+
+      init();
+      draw();
+    })();
+
+  </script>
+</body>
+</html>

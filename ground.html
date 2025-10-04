@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>AstroSOS - Ground Control</title>
+  <style>
+    body { margin:0; background:#111; color:#fff; font-family:sans-serif; padding:10px; }
+    .alert { background:red; padding:10px; margin:10px 0; border-radius:6px; }
+    button { margin-left:5px; }
+  </style>
+</head>
+<body>
+  <h1>Ground Control</h1>
+  <div id="alerts">Waiting for SOS...</div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script>
+    const socket = io();
+    const alerts = document.getElementById('alerts');
+
+    socket.on('sos', (data)=>{
+      const div = document.createElement('div');
+      div.className='alert';
+      div.innerHTML = `<strong>${data.astronautId}</strong> — ${new Date(data.timestamp).toLocaleTimeString()} 
+                       <button onclick="playAudio('${data.audioBase64}')">Play Audio</button>`;
+      alerts.prepend(div);
+    });
+
+    function playAudio(base64){
+      const audio = new Audio(base64);
+      audio.play();
+    }
+  </script>
+</body>
+</html>
